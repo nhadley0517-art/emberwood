@@ -1,0 +1,249 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Emberwood</title>
+<style>html,body{margin:0;height:100%;background:#17182b;overflow:hidden}body{display:grid;place-items:center}canvas{display:block;width:min(100vw,177.78vh);aspect-ratio:16/9;cursor:crosshair;outline:0;touch-action:none}</style></head>
+<body><canvas id="game" tabindex="0" aria-label="Emberwood, a pixel platformer. A and D or arrow keys to run, Space to jump, click or J to attack, Shift or right click to slide, Escape to pause, M to mute."></canvas>
+<script src="https://unpkg.com/@rive-app/webgl2@2"></script>
+<script>
+// emberwood.riv, embedded so this page works by double-clicking it. The whole game runs inside Rive.
+const bytes = Uint8Array.from(atob("__RIV__"), c => c.charCodeAt(0));
+const canvas = document.getElementById("game");
+const game = window.game = new rive.Rive({
+  buffer: bytes.buffer, canvas, artboard: "Emberwood", stateMachine: "State Machine 1", autoplay: true, autoBind: true,
+  layout: new rive.Layout({ fit: rive.Fit.Contain }),
+  onLoad: () => { fit(); hookSound(); if (location.hash === "#boss") put("boss", true); window.ready = true; },
+  onLoadError: e => console.error("Rive load error", e),
+});
+// The view is 400 x 225 game pixels. The canvas is always a whole multiple of that, then scaled down to fit,
+// so every game pixel has the same size and movement stays even.
+function fit() {
+  const k = Math.max(2, Math.min(8, Math.ceil(canvas.clientWidth * devicePixelRatio / 400 - 0.02)));
+  canvas.width = 400 * k; canvas.height = 225 * k;
+  game.resizeToCanvas(); num("scale", k);
+}
+addEventListener("resize", () => fit());
+// Little synth sounds. The game sets the number "sfx" whenever something should be heard.
+let ac, muted = false;
+const wake = () => { ac ??= new AudioContext(); if (ac.state === "suspended") ac.resume(); };
+const tone = (type, f0, f1, len, vol = .12, at = 0) => {
+  const t = ac.currentTime + at, o = ac.createOscillator(), g = ac.createGain();
+  o.type = type; o.frequency.setValueAtTime(f0, t); o.frequency.exponentialRampToValueAtTime(Math.max(20, f1), t + len);
+  g.gain.setValueAtTime(vol, t); g.gain.exponentialRampToValueAtTime(.0008, t + len);
+  o.connect(g).connect(ac.destination); o.start(t); o.stop(t + len);
+};
+const noise = (len, freq, vol = .15, at = 0) => {
+  const n = Math.ceil(ac.sampleRate * len), b = ac.createBuffer(1, n, ac.sampleRate), d = b.getChannelData(0);
+  for (let i = 0; i < n; i++) d[i] = (Math.random() * 2 - 1) * (1 - i / n) ** 2;
+  const s = ac.createBufferSource(), f = ac.createBiquadFilter(), g = ac.createGain();
+  s.buffer = b; f.type = "lowpass"; f.frequency.value = freq; g.gain.value = vol;
+  s.connect(f).connect(g).connect(ac.destination); s.start(ac.currentTime + at);
+};
+const SFX = {
+  1: () => tone("square", 230, 470, .13, .05), 2: () => { tone("square", 340, 720, .15, .05); noise(.12, 2400, .05); }, 3: () => noise(.08, 500, .16),
+  4: () => { tone("square", 988, 988, .06, .04); tone("square", 1319, 1319, .14, .04, .06); },
+  5: () => [523, 659, 784, 1047].forEach((f, i) => tone("triangle", f, f, .3, .13, i * .08)),
+  6: () => { noise(.14, 1300, .24); tone("square", 190, 70, .13, .08); }, 7: () => { tone("sawtooth", 320, 90, .32, .09); noise(.2, 800, .16); },
+  8: () => noise(.26, 1800, .11), 9: () => { noise(.5, 900, .16); [392, 523, 659].forEach((f, i) => tone("triangle", f, f, .45, .08, i * .1)); },
+  10: () => tone("sine", 150, 640, .24, .2), 11: () => { noise(.3, 420, .22); tone("triangle", 120, 60, .25, .1); }, 12: () => noise(.45, 1500, .24), 13: () => noise(.17, 3200, .1),
+  14: () => [262, 330, 392, 523].forEach((f, i) => tone("triangle", f, f, .6, .1, i * .25)),
+  16: () => { noise(.2, 900, .34); tone("square", 150, 45, .2, .11); tone("triangle", 90, 40, .22, .2); },
+  17: () => { noise(.22, 2200, .14); tone("square", 420, 110, .2, .06); },
+  18: () => { noise(.26, 2100, .15); tone("sine", 260, 90, .2, .08); },
+  19: () => { [220, 277, 553, 831].forEach((f, i) => tone("sine", f, f * .985, 1.5 - i * .25, .13 / (i + 1))); noise(.05, 3000, .1); },
+  20: () => { noise(.4, 420, .5); tone("sine", 110, 32, .45, .4); tone("square", 330, 300, .5, .035); }, 21: () => { noise(.09, 6000, .09); tone("triangle", 1500, 900, .07, .05); },
+  22: () => { tone("sawtooth", 95, 42, 1.1, .2); tone("sawtooth", 142, 58, 1, .12); noise(1, 700, .28); }, 23: () => { tone("sine", 700, 320, .28, .1); noise(.16, 2600, .05); },
+  24: () => { tone("square", 500, 1300, .14, .08); noise(.1, 4000, .16); },
+  15: () => { noise(1.4, 700, .35); [523, 659, 784, 1047, 1319].forEach((f, i) => tone("triangle", f, f, 1.6, .1, .15 + i * .11)); },
+};
+const hookSound = () => { const n = game.viewModelInstance?.number("sfx"); n?.on(() => { if (ac && !muted) SFX[n.value % 100]?.(); }); };
+// ---- music: three small tracks played by a step sequencer.
+// The game sets the number "music": 0 off, 1-2 boss (2 = second phase), 3 ruins and forest, 4 castle, 5 upper castle, 6 only rain. +10 = paused (muffled).
+const makeMusic = ac => {
+  const hz = n => 440 * 2 ** ((n - 69) / 12), after = (a, ...b) => b.reduce((x, y) => (x.connect(y), y), a);
+  const muffle = ac.createBiquadFilter(), out = ac.createGain();
+  muffle.type = "lowpass"; muffle.frequency.value = 20000; after(muffle, out, ac.destination);
+  const bus = (echo, wet) => {
+    const g = ac.createGain(); g.gain.value = 0; g.connect(muffle);
+    if (echo) {
+      const d = ac.createDelay(2), f = ac.createBiquadFilter(), b = ac.createGain(), w = ac.createGain();
+      d.delayTime.value = echo; f.type = "lowpass"; f.frequency.value = 1900; b.gain.value = .42; w.gain.value = wet;
+      g.connect(d); after(d, f, b, d); after(f, w, muffle);
+    }
+    return g;
+  };
+  // same envelope as the sound effects: quick start, fades away
+  const pluck = (to, type, f0, f1, len, vol, t) => {
+    const o = ac.createOscillator(), g = ac.createGain();
+    o.type = type; o.frequency.setValueAtTime(f0, t); o.frequency.exponentialRampToValueAtTime(Math.max(20, f1), t + len);
+    g.gain.setValueAtTime(vol, t); g.gain.exponentialRampToValueAtTime(.0008, t + len);
+    after(o, g, to); o.start(t); o.stop(t + len);
+  };
+  // softer: eases in, holds, eases out
+  const soft = (to, type, n, len, vol, t, ease = .03, bright = 1800, wob = 0) => {
+    const o = ac.createOscillator(), g = ac.createGain(), f = ac.createBiquadFilter();
+    o.type = type; o.frequency.value = hz(n); f.type = "lowpass"; f.frequency.value = bright;
+    g.gain.setValueAtTime(0, t); g.gain.linearRampToValueAtTime(vol, t + ease); g.gain.linearRampToValueAtTime(vol * .6, t + len * .6); g.gain.linearRampToValueAtTime(0, t + len);
+    if (wob) { const l = ac.createOscillator(), d = ac.createGain(); l.frequency.value = 5; d.gain.setValueAtTime(0, t); d.gain.linearRampToValueAtTime(wob, t + Math.min(.5, len)); after(l, d, o.detune); l.start(t); l.stop(t + len); }
+    after(o, f, g, to); o.start(t); o.stop(t + len);
+  };
+  const hiss = ac.createBuffer(1, ac.sampleRate * 3, ac.sampleRate), hd = hiss.getChannelData(0);
+  for (let i = 0; i < hd.length; i++) hd[i] = Math.random() * 2 - 1;
+  const puff = (to, len, freq, vol, t) => {
+    const s = ac.createBufferSource(), f = ac.createBiquadFilter(), g = ac.createGain();
+    s.buffer = hiss; f.type = "lowpass"; f.frequency.value = freq;
+    g.gain.setValueAtTime(vol, t); g.gain.exponentialRampToValueAtTime(.0008, t + len);
+    after(s, f, g, to); s.start(t, Math.random()); s.stop(t + len);
+  };
+
+  // boss
+  const BASS = [45, 45, 57, 45, 45, 57, 45, 52, 41, 41, 53, 41, 43, 43, 55, 47], LEAD = [69, 0, 72, 76, 0, 74, 72, 0, 69, 0, 72, 77, 0, 76, 74, 71];
+  const boss = { fade: .15, len: m => 60 / (m > 1 ? 158 : 136) / 2, step(b, t, m, to) {
+    const s = b % 16, bar = (b >> 4) % 4, len = this.len(m), up = bar === 3 ? 5 : 0;
+    pluck(to, "triangle", hz(BASS[s]), hz(BASS[s]), len * .95, .16, t);
+    if (s % 4 === 0) pluck(to, "sine", 130, 40, .12, .26, t);
+    if (s % 8 === 4) puff(to, .1, 2600, .08, t);
+    if (s % 2 || m > 1) puff(to, .03, 9000, .03, t);
+    if (LEAD[s] && (bar > 0 || m > 1)) pluck(to, "square", hz(LEAD[s] + up), hz(LEAD[s] + up), len * 1.5, .026, t);
+  } };
+
+  // ruins and forest: slow, warm sevenths, a tune that comes and goes. 24 bars of 8 steps
+  const C = [48, 52, 55, 59], Am = [45, 52, 55, 60], F = [41, 52, 57, 60], G = [43, 50, 57, 59], Em = [40, 50, 55, 59], Dm = [38, 53, 57, 60];
+  const CALM = [C, Am, F, G, C, Am, F, G, F, Em, Dm, G, F, Em, Dm, G, C, F, C, F, Am, Em, F, G];
+  const TUNE = [
+    [76, 0, 0, 79, 0, 0, 76, 0], [74, 0, 72, 0, 0, 0, 69, 0], [72, 0, 0, 76, 0, 0, 74, 72], [74, 0, 0, 0, 0, 0, 71, 74],
+    [76, 0, 0, 79, 0, 0, 83, 0], [81, 0, 79, 0, 76, 0, 0, 0], [69, 0, 72, 0, 76, 0, 74, 0], [74, 0, 0, 0, 0, 0, 0, 0],
+    [81, 0, 0, 79, 0, 0, 76, 0], [79, 0, 0, 76, 0, 0, 71, 0], [77, 0, 76, 0, 74, 0, 69, 0], [71, 0, 74, 0, 0, 0, 0, 0],
+    [81, 0, 0, 83, 0, 0, 84, 0], [83, 0, 79, 0, 76, 0, 0, 0], [74, 0, 77, 0, 81, 0, 79, 0], [74, 0, 0, 0, 0, 0, 0, 0]];
+  const held = (row, s) => { let n = 1; while (s + n < 8 && !row[s + n]) n++; return n; };
+  const calm = { fade: .7, len: () => 60 / 82 / 2, step(b, t, m, to) {
+    const s = b % 8, bar = (b >> 3) % CALM.length, ch = CALM[bar], len = this.len(), row = TUNE[bar];
+    if (s % 2) t += len * .14;
+    if (s === 0) { soft(to, "triangle", ch[0], len * 5, .13, t, .02); for (const n of ch.slice(1)) soft(to, "triangle", n + 12, len * 8.4, .013, t, .5, 1200); }
+    if (s === 5) soft(to, "triangle", ch[0] + (bar % 2 ? 12 : 7), len * 2.4, .08, t, .02);
+    const arp = [1, 2, 3, 2, 1, 3, 2, 3][s];
+    pluck(to, "triangle", hz(ch[arp] + 12), hz(ch[arp] + 12), len * 2.2, s ? .038 : .05, t);
+    if (row?.[s]) soft(to, "square", row[s], Math.min(4, held(row, s)) * len * 1.05, .024, t, .03, 1700, 9);
+    if (!row && (s === 2 || s === 5)) soft(to, "sine", ch[s === 2 ? 3 : 2] + 24, len * 2.5, .022, t, .02, 4000);
+    if (s === 0) pluck(to, "sine", 95, 45, .14, .1, t);
+    if (s === 4) puff(to, .07, 2200, .03, t);
+    if (s % 2) puff(to, .025, 7000, .01, t);
+  } };
+
+  // castle: A minor like the boss, half awake. Rain drips on top; upstairs the drums and the boss's own tune creep in
+  const DARK = [[45, 57, 60, 64], [41, 57, 60, 64], [38, 57, 62, 65], [40, 56, 59, 64], [45, 57, 60, 64], [41, 57, 60, 65], [43, 55, 59, 62], [40, 56, 62, 64]];
+  const OMEN = [[69, 8], [72, 4], [76, 4], [74, 8], [72, 8], [69, 12], [68, 4], [71, 16], [69, 8], [72, 4], [77, 4], [76, 8], [72, 8], [74, 8], [71, 8], [68, 16]];
+  const omen = {}; { let at = 0; for (const [n, l] of OMEN) { omen[at] = [n, l]; at += l; } }
+  const castle = { fade: .6, len: () => 60 / 136 / 2, step(b, t, m, to) {
+    const s = b % 16, bar = (b >> 4) % 8, round = b >> 7, ch = DARK[bar], len = this.len(), high = m === 5;
+    if (s === 0) { for (const n of ch.slice(1)) { soft(to, "sawtooth", n, len * 17, .012, t, .9, 620); } soft(to, "triangle", ch[0], len * 15, .12, t, .05); }
+    if (s % 2 === 0) { const n = ch[1 + [0, 1, 2, 1, 0, 2, 1, 2][s / 2]] + 12; pluck(to, "triangle", hz(n), hz(n), len * 4, s % 8 ? .028 : .04, t); }
+    if (Math.random() < .13) { const n = [81, 84, 88, 93][Math.random() * 4 | 0]; pluck(to, "sine", hz(n) * 1.03, hz(n), .22, .02, t); }
+    if (s === 0 || s === 3) pluck(to, "sine", 78, 36, .3, s ? .13 : .2, t);
+    const o = omen[b % 128];
+    if (o && (high || round % 2)) soft(to, "square", o[0], o[1] * len * .98, .021, t, .04, 1300, 12);
+    if (bar === 7 && s === 0 && !high) puff(to, 2.6, 130, .3, t);
+    if (high) {
+      if (s % 2 === 0) pluck(to, "triangle", hz(ch[0]), hz(ch[0]), len * 1.7, .075, t);
+      if (s % 4 === 2) puff(to, .03, 8000, .022, t);
+      if (s === 8 || s === 11) pluck(to, "sine", 95, 40, .22, .16, t);
+      if (bar % 4 === 3 && s > 11) puff(to, .09, 1700, .02 + (s - 11) * .012, t);
+    }
+  } };
+
+  const T = [[boss, bus(0)], [calm, bus(60 / 82 * .75, .5)], [castle, bus(60 / 136 * 1.5, .6)]].map(([t, b]) => Object.assign(t, { bus: b, beat: 0 }));
+  // rain, as heard from under a roof: a dark wash that swells slowly, soft round drops, and a big room around them
+  const rain = ac.createGain(), room = ac.createConvolver(), roomTone = ac.createBiquadFilter(), roomVol = ac.createGain(), dry = ac.createGain();
+  rain.gain.value = 0; rain.connect(muffle);
+  const ir = ac.createBuffer(2, ac.sampleRate * 2.4 | 0, ac.sampleRate), wash = ac.createBuffer(2, ac.sampleRate * 9, ac.sampleRate);
+  for (let ch = 0; ch < 2; ch++) {
+    const d = ir.getChannelData(ch); let y = 0;
+    for (let i = 0; i < d.length; i++) { const u = i / d.length; y += (Math.random() * 2 - 1 - y) * (.35 - .28 * u); d[i] = y * (1 - u) ** 3; }
+    const w = wash.getChannelData(ch), over = ac.sampleRate, n = w.length, raw = new Float32Array(n + over); let b = 0, c = 0;
+    for (let i = 0; i < raw.length; i++) { b = b * .985 + (Math.random() * 2 - 1) * .12; c += (b - c) * .12; raw[i] = c; }
+    // the end melts into the start, so the loop has no seam
+    for (let i = 0; i < n; i++) { const k = i / over; w[i] = k < 1 ? raw[i] * Math.sin(k * Math.PI / 2) + raw[n + i] * Math.cos(k * Math.PI / 2) : raw[i]; }
+  }
+  room.buffer = ir; roomTone.type = "lowpass"; roomTone.frequency.value = 2400; roomVol.gain.value = .55; dry.gain.value = .5;
+  dry.connect(rain); after(dry, room, roomTone, roomVol, rain);
+  const ws = ac.createBufferSource(), wf = ac.createBiquadFilter(), wh = ac.createBiquadFilter(), wg = ac.createGain(), lfo = ac.createOscillator(), ld = ac.createGain(), lf = ac.createGain();
+  ws.buffer = wash; ws.loop = true; wf.type = "lowpass"; wf.frequency.value = 850; wh.type = "highpass"; wh.frequency.value = 140; wg.gain.value = .085;
+  lfo.frequency.value = .075; ld.gain.value = .03; lf.gain.value = 260; after(lfo, ld, wg.gain); after(lfo, lf, wf.frequency);
+  after(ws, wh, wf, wg, rain); ws.start(); lfo.start();
+  const drop = (f, vol, len, t) => {
+    const o = ac.createOscillator(), g = ac.createGain(), p = ac.createStereoPanner();
+    o.frequency.setValueAtTime(f, t); o.frequency.exponentialRampToValueAtTime(f * 1.35, t + len);
+    g.gain.setValueAtTime(0, t); g.gain.linearRampToValueAtTime(vol, t + .006); g.gain.exponentialRampToValueAtTime(.0002, t + len);
+    p.pan.value = Math.random() * 1.6 - .8; after(o, g, p, dry); o.start(t); o.stop(t + len);
+  };
+  const NOTES = [57, 60, 64, 67, 69, 72, 76];
+  let dropAt = 0;
+  const drip = (c, ahead) => {
+    if (dropAt < c) dropAt = c + .02;
+    while (dropAt < c + ahead) {
+      const r = Math.random();
+      // mostly quiet patter, now and then a big drop that rings a note of the song
+      if (r < .1) drop(hz(NOTES[Math.random() * 7 | 0] + 12), .026, .34, dropAt);
+      else drop(480 + Math.random() ** 2 * 1300, .004 + Math.random() * .009, .05 + Math.random() * .07, dropAt);
+      dropAt += -Math.log(1 - Math.random() * .98) * .13;
+    }
+  };
+  const pick = m => m === 0 || m === 6 ? null : m < 3 ? T[0] : m === 3 ? T[1] : T[2];
+  let now = null, nextAt = 0;
+  return { T, pick, tick(v, quiet, ahead = .15) {
+    const c = ac.currentTime, paused = v >= 10, m = v % 10, tr = quiet ? null : pick(m);
+    out.gain.setTargetAtTime(quiet ? 0 : paused ? .45 : 1, c, .06);
+    muffle.frequency.setTargetAtTime(paused ? 480 : 20000, c, .08);
+    rain.gain.setTargetAtTime(m > 3 ? .65 : m && m < 3 ? .2 : 0, c, .8);
+    if (!quiet && m && m !== 3) drip(c, ahead);
+    if (tr !== now) {
+      if (now) now.bus.gain.setTargetAtTime(0, c, now.fade);
+      if (tr) { if (tr === T[0]) tr.beat = 0; tr.bus.gain.setTargetAtTime(tr === T[0] ? 1 : .6, c, tr === T[0] ? .01 : .5); }
+      now = tr; nextAt = c + .06;
+    }
+    if (!tr) return;
+    if (nextAt < c) nextAt = c + .03;
+    while (nextAt < c + ahead) { tr.step(tr.beat++, nextAt, m, tr.bus); nextAt += tr.len(m); }
+  } };
+};
+// ---- end music
+let music;
+setInterval(() => {
+  if (!ac || !window.ready) return;
+  music ??= makeMusic(ac);
+  music.tick(Math.round(game.viewModelInstance?.number("music")?.value ?? 0), muted || document.hidden);
+}, 40);
+addEventListener("pointerdown", wake);
+addEventListener("keydown", e => { wake(); if (e.code === "KeyM" && !e.repeat) muted = !muted; });
+// The page only passes keys into the game's view model
+const KEYS = { ArrowLeft:"left", KeyA:"left", ArrowRight:"right", KeyD:"right", ArrowUp:"up", KeyW:"up", ArrowDown:"down", KeyS:"down", Space:"jump", KeyZ:"jump", KeyK:"jump", KeyL:"slide", Escape:"pause", KeyP:"pause", KeyX:"attack", KeyE:"attack", KeyJ:"attack", ShiftLeft:"slide", ShiftRight:"slide", KeyC:"slide" };
+// A very quick tap can start and end between two frames, so every press is held long enough to be seen.
+const since = {}, later = {};
+const put = (name, v) => { const p = game.viewModelInstance?.boolean(name); if (p) p.value = v; };
+const set = (name, v) => {
+  clearTimeout(later[name]);
+  const left = 45 - (performance.now() - (since[name] ?? -1e4));
+  if (v) { since[name] = performance.now(); put(name, true); }
+  else if (left > 0) later[name] = setTimeout(put, left, name, false);
+  else put(name, false);
+};
+const num = (name, v) => { const p = game.viewModelInstance?.number(name); if (p) p.value = v; };
+const held = {};
+const key = (e, v) => { const n = KEYS[e.code]; if (!n || e.ctrlKey || e.metaKey) return; e.preventDefault(); if (e.repeat) return; held[e.code] = v; set(n, Object.keys(KEYS).some(k => KEYS[k] === n && held[k])); };
+addEventListener("keydown", e => key(e, true)); addEventListener("keyup", e => key(e, false));
+addEventListener("blur", () => { for (const k in held) held[k] = false; new Set(Object.values(KEYS)).forEach(n => set(n, false)); set("mouse", false); });
+// Mouse: left button attacks toward the pointer, right button slides. Touch goes to the on-screen buttons inside Rive.
+let touched = -1e4;
+addEventListener("touchstart", () => { touched = performance.now(); }, true);
+const aim = e => { const b = canvas.getBoundingClientRect(); num("aimX", (e.clientX - b.left) / b.width * 400); num("aimY", (e.clientY - b.top) / b.height * 225); };
+for (const type of ["mousedown", "mouseup", "mousemove"]) addEventListener(type, e => {
+  e.stopPropagation();
+  if (performance.now() - touched < 1000) return;
+  aim(e);
+  if (type === "mousemove") return;
+  canvas.focus();
+  const down = type === "mousedown";
+  if (e.button === 0) set("mouse", down);
+  if (e.button === 2) { held.right = down; set("slide", down || held.ShiftLeft || held.ShiftRight || held.KeyC || held.KeyL || false); }
+}, true);
+for (const type of ["pointerdown", "pointermove", "pointerup"]) addEventListener(type, e => { if (e.pointerType === "mouse") { if (type === "pointerdown") wake(); e.stopPropagation(); } }, true);
+addEventListener("contextmenu", e => e.preventDefault());
+</script></body></html>
