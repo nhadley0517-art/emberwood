@@ -1,0 +1,10 @@
+{
+  "name": "Emberwood",
+  "short_name": "Emberwood",
+  "start_url": "./",
+  "display": "fullscreen",
+  "orientation": "landscape",
+  "background_color": "#17182b",
+  "theme_color": "#17182b",
+  "icons": [{ "src": "icon.png", "sizes": "512x512", "type": "image/png" }]
+}

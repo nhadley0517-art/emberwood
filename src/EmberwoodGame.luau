@@ -1264,6 +1264,7 @@ local function step(g: State, dt: number)
   end
 end
 
+local THUMBS = false -- true while the page shows its touch controls
 local function readInput(g: State)
   local k = g.keys
   local vm = g.ctx:viewModel()
@@ -1281,6 +1282,8 @@ local function readInput(g: State)
   k.attack = held("attack") or g.ext.attack or g.pad.attack
   k.slide = held("slide") or g.ext.slide or g.pad.slide
   k.mouse = held("mouse")
+  local th = if vm then vm:getBoolean("touch") else nil
+  THUMBS = th ~= nil and th.value
   local pr = if vm then vm:getBoolean("boss") else nil
   g.practice = pr ~= nil and pr.value
   k.pause = held("pause") or g.ext.pause or g.pad.pause
@@ -1463,7 +1466,31 @@ local HOW = {
   { "SLIDE", "[SHIFT] OR [RIGHT CLICK]", "[C]" },
   { "AIM", "MOUSE OR [W] [S]", "[UP] [DOWN]" },
 }
+local HOW_TOUCH = {
+  { "RUN", "DRAG YOUR LEFT THUMB SIDEWAYS" },
+  { "JUMP", "[JUMP] AND AGAIN IN THE AIR" },
+  { "ATTACK", "[HIT] 3 TIMES FOR A BIG ONE" },
+  { "SLIDE", "[SLIDE] NOTHING HURTS YOU" },
+  { "AIM", "LEFT THUMB UP OR DOWN + [HIT]" },
+}
+local TOUCH_HINT: { [string]: string } = {
+  ["[A] [D] RUN    [SPACE] JUMP / ARROW KEYS WORK TOO"] = "DRAG YOUR LEFT THUMB TO RUN / PRESS [JUMP] WITH YOUR RIGHT",
+  ["[CLICK] OR [J] ATTACK / HIT 3 TIMES IN A ROW. THE THIRD HIT IS THE BIG ONE"] = "[HIT] TO ATTACK / HIT 3 TIMES IN A ROW. THE THIRD HIT IS THE BIG ONE",
+  ["[SPACE] AGAIN IN THE AIR / DOUBLE JUMP. HOLD IT LONGER TO GO HIGHER"] = "[JUMP] AGAIN IN THE AIR / DOUBLE JUMP. HOLD IT LONGER TO GO HIGHER",
+  ["[W] + ATTACK HITS UPWARD / IN THE AIR, [S] + ATTACK STRIKES DOWN AND BOUNCES YOU"] = "LEFT THUMB UP + [HIT] STRIKES UPWARD / IN THE AIR, THUMB DOWN + [HIT] BOUNCES YOU",
+  ["[SHIFT] SLIDE / FITS THROUGH LOW GAPS. NOTHING CAN HURT YOU MID-SLIDE"] = "[SLIDE] TO DUCK UNDER / FITS THROUGH LOW GAPS. NOTHING CAN HURT YOU MID-SLIDE",
+}
 local function controls(g: State, r: Renderer, y: number)
+  if THUMBS then
+    rect(g, r, 92, y, 216, 95, INK, 0.88)
+    rect(g, r, 93, y + 1, 214, 1, 0x7A5560)
+    rect(g, r, 93, y + 93, 214, 1, 0x7A5560)
+    for i, q in HOW_TOUCH do
+      text(g, r, q[1], 106, y - 3 + i * 16, 0xFFC23D)
+      keyLine(g, r, q[2], 148, y - 3 + i * 16, 0xFFF6D6)
+    end
+    return
+  end
   rect(g, r, 72, y, 256, 95, INK, 0.88)
   rect(g, r, 73, y + 1, 254, 1, 0x7A5560)
   rect(g, r, 73, y + 93, 254, 1, 0x7A5560)
@@ -1960,7 +1987,7 @@ local function draw(self: Game, r: Renderer)
     bigText(g, r, "EMBERWOOD", 14 + sin(t * 1.6) * 2, 4, 1)
     text(g, r, "A SMALL FIRE IN A LARGE FOREST", 200, 62, 0xFFF6D6, 1, 0.5)
     controls(g, r, 78)
-    if t % 1.1 < 0.8 then keyLine(g, r, "PRESS [SPACE] OR [CLICK] TO BEGIN", 200, 184, 0xFFC23D, 0.5) end
+    if t % 1.1 < 0.8 then keyLine(g, r, if THUMBS then "TAP TO BEGIN" else "PRESS [SPACE] OR [CLICK] TO BEGIN", 200, 184, 0xFFC23D, 0.5) end
   else
     if g.mode == "play" then
     for i = 1, 4 do img(g, r, (if i <= g.hearts then S.heart else S.heart0).img, 6 + (i - 1) * 11, 6) end
@@ -1969,7 +1996,7 @@ local function draw(self: Game, r: Renderer)
     text(g, r, tostring(g.sparks), 376, 6, 0xFFF3B0)
     end
     if g.hintT > 0 and g.mode == "play" then
-      local a, b = string.match(g.hint, "^(.-) / (.+)$")
+      local a, b = string.match(if THUMBS then TOUCH_HINT[g.hint] or g.hint else g.hint, "^(.-) / (.+)$")
       local l1, l2 = a or g.hint, b or ""
       local w = max(keyLine(g, r, l1, 0, 0, 0, 0, true), keyLine(g, r, l2, 0, 0, 0, 0, true)) + 20
       local x = floor(200 - w / 2)
@@ -1986,9 +2013,9 @@ local function draw(self: Game, r: Renderer)
     if g.mode == "end" and g.endT > 3.2 then
       bigText(g, r, "REKINDLED", 14, 4, min(1, g.endT - 3.2))
       if g.endT > 4.4 then text(g, r, "TIME " .. clockText(g.clock) .. "   EMBERS " .. g.embers .. "/" .. g.emberTotal .. "   SPARKS " .. g.sparks, 200, 64, 0xFFF6D6, 1, 0.5) end
-      if g.endT > 6 and t % 1.1 < 0.75 then text(g, r, "THE SNUFFER IS DEFEATED. PRESS JUMP TO PLAY AGAIN", 200, 78, 0xFFC23D, 1, 0.5) end
+      if g.endT > 6 and t % 1.1 < 0.75 then text(g, r, if THUMBS then "THE SNUFFER IS DEFEATED. TAP TO PLAY AGAIN" else "THE SNUFFER IS DEFEATED. PRESS JUMP TO PLAY AGAIN", 200, 78, 0xFFC23D, 1, 0.5) end
     end
-    if g.touchUI and g.mode == "play" then
+    if g.touchUI and not THUMBS and g.mode == "play" then
       for _, b in BTN do
         rect(g, r, b.x - 18, b.y - 17, 36, 34, INK, 0.45)
         text(g, r, b.s, b.x + 1, b.y - 3, 0xFFF6D6, 1, 0.5)
@@ -1999,7 +2026,7 @@ local function draw(self: Game, r: Renderer)
     rect(g, r, 0, 0, VW, VH, INK, 0.55)
     text(g, r, "PAUSED", 200, 30, 0xFFF6D6, 3, 0.5)
     controls(g, r, 62)
-    keyLine(g, r, "[ESC] BACK TO THE GAME    [M] SOUND ON OR OFF", 200, 172, 0xFFC23D, 0.5)
+    keyLine(g, r, if THUMBS then "TAP TO KEEP PLAYING" else "[ESC] BACK TO THE GAME    [M] SOUND ON OR OFF", 200, 172, 0xFFC23D, 0.5)
   end
   if g.fade > 0 then
     -- a pixel iris closing on the hero

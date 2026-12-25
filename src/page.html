@@ -1,7 +1,28 @@
 <!DOCTYPE html>
-<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Emberwood</title>
-<style>html,body{margin:0;height:100%;background:#17182b;overflow:hidden}body{display:grid;place-items:center}canvas{display:block;width:min(100vw,177.78vh);aspect-ratio:16/9;cursor:crosshair;outline:0;touch-action:none}</style></head>
-<body><canvas id="game" tabindex="0" aria-label="Emberwood, a pixel platformer. A and D or arrow keys to run, Space to jump, click or J to attack, Shift or right click to slide, Escape to pause, M to mute."></canvas>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover"><title>Emberwood</title>
+<meta name="theme-color" content="#17182b"><meta name="mobile-web-app-capable" content="yes"><meta name="apple-mobile-web-app-capable" content="yes"><meta name="apple-mobile-web-app-status-bar-style" content="black-translucent"><meta name="apple-mobile-web-app-title" content="Emberwood">
+<link rel="manifest" href="manifest.json"><link rel="icon" href="icon.png"><link rel="apple-touch-icon" href="icon.png">
+<style>
+html,body{margin:0;height:100%;background:#17182b;overflow:hidden;overscroll-behavior:none}
+body{position:fixed;inset:0;touch-action:none;user-select:none;-webkit-user-select:none;-webkit-touch-callout:none;-webkit-tap-highlight-color:transparent}
+#stage{position:absolute;top:0;left:0;transform-origin:0 0;display:grid;place-items:center;overflow:hidden}
+canvas{display:block;cursor:crosshair;outline:0;touch-action:none}
+#safe{position:fixed;visibility:hidden;padding:env(safe-area-inset-top,0px) env(safe-area-inset-right,0px) env(safe-area-inset-bottom,0px) env(safe-area-inset-left,0px)}
+#pad{display:none}
+.touch #pad{display:block}
+#pad i,#pad button{position:absolute;padding:0;border:0;background:none center/100% 100% no-repeat;image-rendering:pixelated;opacity:.8}
+#pad i{pointer-events:none}
+#pad .on{opacity:1}
+#pad i{display:none}#pad [data-do=pause]{display:none}
+.play #pad i,.play #pad [data-do=pause]{display:block}
+.play #pad [data-do=sound],.play #pad [data-do=full],.app #pad [data-do=full],.scene #pad [data-do=pause]{display:none}
+#tip{position:absolute;inset:0;display:none;place-content:center;gap:10px;padding:24px;text-align:center;background:#17182bee;color:#fff6d6;font:16px/1.5 system-ui,sans-serif}
+#tip b{color:#ffc23d;font-size:19px}#tip.show{display:grid}#tip span{max-width:420px}
+</style></head>
+<body><div id="stage"><canvas id="game" tabindex="0" aria-label="Emberwood, a pixel platformer. A and D or arrow keys to run, Space to jump, click or J to attack, Shift or right click to slide, Escape to pause, M to mute."></canvas>
+<div id="pad"><i id="ring"></i><i id="knob"></i><i id="jump"></i><i id="attack"></i><i id="slide"></i>
+<button data-do="pause" aria-label="Pause"></button><button data-do="sound" aria-label="Sound on or off"></button><button data-do="full" aria-label="Full screen"></button></div>
+<div id="tip" role="dialog"><b>Play in full screen</b><span>This browser can't do it from a button. Tap Share, choose "Add to Home Screen", then open Emberwood from there.</span><span>Tap to close</span></div></div><div id="safe"></div>
 <script src="https://unpkg.com/@rive-app/webgl2@2"></script>
 <script>
 // emberwood.riv, embedded so this page works by double-clicking it. The whole game runs inside Rive.
@@ -10,20 +31,31 @@ const canvas = document.getElementById("game");
 const game = window.game = new rive.Rive({
   buffer: bytes.buffer, canvas, artboard: "Emberwood", stateMachine: "State Machine 1", autoplay: true, autoBind: true,
   layout: new rive.Layout({ fit: rive.Fit.Contain }),
-  onLoad: () => { fit(); hookSound(); if (location.hash === "#boss") put("boss", true); window.ready = true; },
+  onLoad: () => { window.ready = true; fit(); put("touch", thumbs); hookSound(); if (location.hash === "#boss") put("boss", true); },
   onLoadError: e => console.error("Rive load error", e),
 });
 // The view is 400 x 225 game pixels. The canvas is always a whole multiple of that, then scaled down to fit,
-// so every game pixel has the same size and movement stays even.
+// so every game pixel has the same size and movement stays even. Phones draw fewer real pixels, which keeps them fast and cool.
+let cap = 8, thumbs = false, sideways = false, W = 0, H = 0;
+const stage = document.getElementById("stage"), root = document.documentElement;
 function fit() {
-  const k = Math.max(2, Math.min(8, Math.ceil(canvas.clientWidth * devicePixelRatio / 400 - 0.02)));
-  canvas.width = 400 * k; canvas.height = 225 * k;
+  const vw = innerWidth, vh = innerHeight;
+  // a phone held upright gets the game turned on its side, so it fills the screen even with rotation locked
+  sideways = thumbs && vw < vh && vw < 600;
+  W = sideways ? vh : vw; H = sideways ? vw : vh;
+  stage.style.cssText = `width:${W}px;height:${H}px;${sideways ? `transform:rotate(90deg) translateY(${-vw}px)` : ""}`;
+  const cw = Math.min(W, H * 16 / 9);
+  canvas.style.width = cw + "px"; canvas.style.height = cw * 9 / 16 + "px";
+  if (thumbs) placePad(cw);
+  const k = Math.max(2, Math.min(cap, Math.ceil(cw * devicePixelRatio / 400 - 0.02)));
+  if (!window.ready) return;
+  if (canvas.width !== 400 * k || canvas.height !== 225 * k) { canvas.width = 400 * k; canvas.height = 225 * k; }
   game.resizeToCanvas(); num("scale", k);
 }
 addEventListener("resize", () => fit());
 // Little synth sounds. The game sets the number "sfx" whenever something should be heard.
 let ac, muted = false;
-const wake = () => { ac ??= new AudioContext(); if (ac.state === "suspended") ac.resume(); };
+const wake = () => { ac ??= new AudioContext(); if (ac.state !== "running") ac.resume(); };
 const tone = (type, f0, f1, len, vol = .12, at = 0) => {
   const t = ac.currentTime + at, o = ac.createOscillator(), g = ac.createGain();
   o.type = type; o.frequency.setValueAtTime(f0, t); o.frequency.exponentialRampToValueAtTime(Math.max(20, f1), t + len);
@@ -215,28 +247,28 @@ addEventListener("pointerdown", wake);
 addEventListener("keydown", e => { wake(); if (e.code === "KeyM" && !e.repeat) muted = !muted; });
 // The page only passes keys into the game's view model
 const KEYS = { ArrowLeft:"left", KeyA:"left", ArrowRight:"right", KeyD:"right", ArrowUp:"up", KeyW:"up", ArrowDown:"down", KeyS:"down", Space:"jump", KeyZ:"jump", KeyK:"jump", KeyL:"slide", Escape:"pause", KeyP:"pause", KeyX:"attack", KeyE:"attack", KeyJ:"attack", ShiftLeft:"slide", ShiftRight:"slide", KeyC:"slide" };
-// A very quick tap can start and end between two frames, so every press is held long enough to be seen.
-const since = {}, later = {};
+// A very quick tap can start and end between two frames, so every press is held until the game has seen it.
+const since = {}, later = {}, seenAt = {};
+let frames = 0;
 const put = (name, v) => { const p = game.viewModelInstance?.boolean(name); if (p) p.value = v; };
 const set = (name, v) => {
   clearTimeout(later[name]);
   const left = 45 - (performance.now() - (since[name] ?? -1e4));
-  if (v) { since[name] = performance.now(); put(name, true); }
-  else if (left > 0) later[name] = setTimeout(put, left, name, false);
+  if (v) { since[name] = performance.now(); seenAt[name] = frames; put(name, true); }
+  else if (left > 0 || (!document.hidden && frames < (seenAt[name] ?? -9) + 3)) later[name] = setTimeout(set, Math.max(left, 8), name, false);
   else put(name, false);
 };
 const num = (name, v) => { const p = game.viewModelInstance?.number(name); if (p) p.value = v; };
 const held = {};
-const key = (e, v) => { const n = KEYS[e.code]; if (!n || e.ctrlKey || e.metaKey) return; e.preventDefault(); if (e.repeat) return; held[e.code] = v; set(n, Object.keys(KEYS).some(k => KEYS[k] === n && held[k])); };
+const key = (e, v) => { const n = KEYS[e.code]; if (!n || e.ctrlKey || e.metaKey) return; e.preventDefault(); if (v) useTouch(false); if (e.repeat) return; held[e.code] = v; set(n, Object.keys(KEYS).some(k => KEYS[k] === n && held[k])); };
 addEventListener("keydown", e => key(e, true)); addEventListener("keyup", e => key(e, false));
-addEventListener("blur", () => { for (const k in held) held[k] = false; new Set(Object.values(KEYS)).forEach(n => set(n, false)); set("mouse", false); });
-// Mouse: left button attacks toward the pointer, right button slides. Touch goes to the on-screen buttons inside Rive.
+addEventListener("blur", () => { for (const k in held) held[k] = false; new Set(Object.values(KEYS)).forEach(n => set(n, false)); set("mouse", false); fingers.clear(); feel(); });
+// Mouse: left button attacks toward the pointer, right button slides.
 let touched = -1e4;
-addEventListener("touchstart", () => { touched = performance.now(); }, true);
 const aim = e => { const b = canvas.getBoundingClientRect(); num("aimX", (e.clientX - b.left) / b.width * 400); num("aimY", (e.clientY - b.top) / b.height * 225); };
 for (const type of ["mousedown", "mouseup", "mousemove"]) addEventListener(type, e => {
   e.stopPropagation();
-  if (performance.now() - touched < 1000) return;
+  if (performance.now() - touched < 1000 || e.target.closest?.("button")) return;
   aim(e);
   if (type === "mousemove") return;
   canvas.focus();
@@ -244,6 +276,152 @@ for (const type of ["mousedown", "mouseup", "mousemove"]) addEventListener(type,
   if (e.button === 0) set("mouse", down);
   if (e.button === 2) { held.right = down; set("slide", down || held.ShiftLeft || held.ShiftRight || held.KeyC || held.KeyL || false); }
 }, true);
-for (const type of ["pointerdown", "pointermove", "pointerup"]) addEventListener(type, e => { if (e.pointerType === "mouse") { if (type === "pointerdown") wake(); e.stopPropagation(); } }, true);
+for (const type of ["pointerdown", "pointermove", "pointerup"]) addEventListener(type, e => { if (type === "pointerdown") wake(); e.stopPropagation(); }, true);
+// ---- touch. Rive only follows one finger, so the page reads every finger itself:
+// left thumb is a stick that appears wherever it lands, right thumb rolls between the three buttons.
+const el = id => document.getElementById(id), pad = el("pad"), [bPause, bSound, bFull] = pad.querySelectorAll("button"), tip = el("tip");
+const stat = n => game.viewModelInstance?.number(n)?.value ?? 0;
+const isFull = () => !!(document.fullscreenElement || document.webkitFullscreenElement);
+const canFull = document.fullscreenEnabled || document.webkitFullscreenEnabled;
+if (matchMedia("(display-mode: fullscreen),(display-mode: standalone)").matches || navigator.standalone) root.classList.add("app");
+// small pixel pictures, drawn like the game's own buttons
+const ABC = { A:"010101111101101", D:"110101101101110", E:"111100110100111", H:"101101111101101", I:"111010010010111", J:"001001001101010", L:"100100100100111", M:"101111111101101", P:"110101110100100", S:"011100010001110", T:"111010010010010", U:"101101101101111" };
+const ICON = {
+  jump: ["...#...","..###..",".#####.","###.###","...#...","...#..."], attack: ["......##",".....###","....###.","#..###..",".####...","..##....",".#.##..."], slide: ["#..#..#..",".#..#..#.","..#..#..#",".#..#..#.","#..#..#.."],
+  pause: ["##.##","##.##","##.##","##.##","##.##"], sound: ["...#...#.","..##.#..#","####..#.#","####..#.#","####..#.#","..##.#..#","...#...#."], mute: ["...#.....","..##.#.#.","####.#.#.","####..#..","####.#.#.","..##.#.#.","...#....."],
+  full: ["###...###","#.......#","#.......#",".........","#.......#","#.......#","###...###"], small: ["..#...#..","..#...#..","###...###",".........","###...###","..#...#..","..#...#.."],
+};
+const pic = (d, icon, word, lit) => {
+  const c = document.createElement("canvas"), g = c.getContext("2d"), r = d / 2; c.width = c.height = d;
+  for (let y = 0; y < d; y++) for (let x = 0; x < d; x++) {
+    const q = Math.hypot(x + .5 - r, y + .5 - r);
+    if (q < r) { g.fillStyle = q > r - 1.2 ? "#17182b" : q > r - 2.3 ? (lit ? "#fff6d6" : "#8289a6") : lit ? "#ff7a2f" : "#2a3158cc"; g.fillRect(x, y, 1, 1); }
+  }
+  g.fillStyle = "#fff6d6";
+  const h = icon.length + (word ? 7 : 0), top = Math.round((d - h) / 2);
+  icon.forEach((row, y) => [...row].forEach((v, x) => v === "#" && g.fillRect(Math.round((d - row.length) / 2) + x, top + y, 1, 1)));
+  if (word) [...word].forEach((l, i) => [...ABC[l]].forEach((v, j) => +v && g.fillRect(Math.round((d - word.length * 4 + 1) / 2) + i * 4 + j % 3, top + icon.length + 2 + (j / 3 | 0), 1, 1)));
+  return `url(${c.toDataURL()})`;
+};
+const ACTS = { jump: { d: 32, word: "JUMP" }, attack: { d: 28, word: "HIT" }, slide: { d: 28, word: "SLIDE" } }, stick = { rx: 0, ry: 0, r: 50 };
+for (const n in ACTS) { ACTS[n].off = pic(ACTS[n].d, ICON[n], ACTS[n].word); ACTS[n].lit = pic(ACTS[n].d, ICON[n], ACTS[n].word, true); }
+el("ring").style.backgroundImage = pic(40, []); el("knob").style.backgroundImage = pic(18, []);
+const box = (e, x, y, r) => { e.style.left = x - r + "px"; e.style.top = y - r + "px"; e.style.width = e.style.height = r * 2 + "px"; };
+function placePad(cw) {
+  const s = getComputedStyle(el("safe")), n = k => parseFloat(s["padding" + k]) || 0;
+  const [l, r, b] = sideways ? [n("Top"), n("Bottom"), n("Left")] : [n("Left"), n("Right"), n("Bottom")];
+  const u = Math.max(.82, Math.min(1.4, H / 390)), right = W - Math.max(16, r * .5), low = H - Math.max(14, b), left = Math.max(18, l * .5);
+  Object.assign(ACTS.jump, { r: 43 * u, x: right - 43 * u, y: low - 43 * u });
+  Object.assign(ACTS.attack, { r: 37 * u, x: right - 131 * u, y: low - 50 * u });
+  Object.assign(ACTS.slide, { r: 37 * u, x: right - 50 * u, y: low - 131 * u });
+  for (const n in ACTS) box(el(n), ACTS[n].x, ACTS[n].y, ACTS[n].r);
+  Object.assign(stick, { r: 50 * u, rx: left + 62 * u, ry: low - 62 * u });
+  // the small buttons sit beside the spark counter, which is 34 game pixels wide
+  const g = cw / 400, edge = (W + cw) / 2 - 40 * g, top = (H - cw * 9 / 16) / 2 + 22;
+  box(bPause, edge - 20, top, 20); box(bFull, W - Math.max(16, r * .5) - 24, 30, 22); box(bSound, W - Math.max(16, r * .5) - 24, 82, 22);
+  icons(); feel();
+}
+function icons() {
+  bPause.style.backgroundImage = pic(20, ICON.pause); bSound.style.backgroundImage = pic(20, ICON[muted ? "mute" : "sound"]); bFull.style.backgroundImage = pic(20, ICON[isFull() ? "small" : "full"]);
+}
+const goFull = async () => {
+  try { await (root.requestFullscreen ? root.requestFullscreen({ navigationUI: "hide" }) : root.webkitRequestFullscreen()); await screen.orientation?.lock?.("landscape"); } catch {}
+};
+const DO = {
+  pause: () => { set("pause", true); set("pause", false); },
+  sound: () => { muted = !muted; icons(); },
+  full: () => { if (!canFull) tip.classList.add("show"); else if (isFull()) (document.exitFullscreen || document.webkitExitFullscreen).call(document); else goFull(); },
+};
+pad.addEventListener("click", e => { const b = e.target.closest("button"); if (b) DO[b.dataset.do](); });
+for (const t of ["fullscreenchange", "webkitfullscreenchange"]) document.addEventListener(t, () => { fit(); if (thumbs) icons(); });
+
+const fingers = new Map(), now = {};
+let begun = false, playing = false, offered = false;
+const useTouch = on => { if (thumbs === on) return; thumbs = on; cap = on ? 4 : 8; root.classList.toggle("touch", on); put("touch", on); fit(); };
+const spot = t => sideways ? [t.clientY, innerWidth - t.clientX] : [t.clientX, t.clientY];
+const nearest = (x, y) => { let best, bd = 1.9; for (const n in ACTS) { const d = Math.hypot(x - ACTS[n].x, y - ACTS[n].y) / ACTS[n].r; if (d < bd) { bd = d; best = n; } } return [best, bd]; };
+// works out what every finger is asking for, then tells the game only what changed
+function feel() {
+  const want = {}; let s;
+  for (const f of fingers.values()) {
+    if (f.role === "tap") want.jump = true;
+    if (f.role === "act" && f.on) want[f.on] = true;
+    if (f.role === "stick") {
+      s = f; const dx = f.x - f.bx, dy = f.y - f.by, ax = Math.abs(dx), ay = Math.abs(dy);
+      // down needs a clearly downward push, because running + down is a slide
+      if (ax > 9 && ax > ay * .44) want[dx < 0 ? "left" : "right"] = true;
+      if (dy < -16 && ay > ax * .8) want.up = true;
+      if (dy > 16 && ay > ax * 2.3) want.down = true;
+    }
+  }
+  for (const n of ["left", "right", "up", "down", "jump", "attack", "slide"]) if (!!want[n] !== !!now[n]) {
+    now[n] = !!want[n]; set(n, now[n]);
+    if (now[n] && ACTS[n]) navigator.userActivation?.hasBeenActive && navigator.vibrate?.(8);
+  }
+  for (const n in ACTS) { el(n).style.backgroundImage = now[n] ? ACTS[n].lit : ACTS[n].off; el(n).classList.toggle("on", !!now[n]); }
+  box(el("ring"), s ? s.bx : stick.rx, s ? s.by : stick.ry, stick.r); box(el("knob"), s ? s.x : stick.rx, s ? s.y : stick.ry, stick.r * .46);
+  el("knob").classList.toggle("on", !!s);
+}
+const onTouch = e => {
+  touched = performance.now(); e.stopPropagation(); if (e.cancelable) e.preventDefault();
+  const down = e.type === "touchstart", up = e.type === "touchend" || e.type === "touchcancel";
+  if (down) useTouch(true);
+  if (e.type === "touchend") wake();
+  for (const t of e.changedTouches) {
+    const [x, y] = spot(t); let f = fingers.get(t.identifier);
+    if (down) {
+      const b = t.target.closest?.("button"); f = { x, y, bx: x, by: y };
+      if (tip.classList.contains("show")) f.role = "tip";
+      else if (b) { f.role = "button"; f.b = b; b.classList.add("on"); }
+      else if (!playing) f.role = "tap";
+      else if (x < W * .45) f.role = [...fingers.values()].some(q => q.role === "stick") ? "none" : "stick";
+      else { f.role = "act"; f.on = nearest(x, y)[0]; }
+      fingers.set(t.identifier, f);
+    } else if (f) {
+      f.x = x; f.y = y;
+      if (up) {
+        fingers.delete(t.identifier);
+        if (f.role === "tip") tip.classList.remove("show");
+        if (f.b) { f.b.classList.remove("on"); if (e.type === "touchend" && Math.hypot(x - f.bx, y - f.by) < 40) DO[f.b.dataset.do](); }
+        // the first tap that starts the game also goes full screen, where the browser allows it
+        if (f.role === "tap" && e.type === "touchend" && !offered) { offered = true; if (canFull && !isFull() && !root.classList.contains("app")) goFull(); }
+      } else if (f.role === "stick") {
+        // the stick trails along behind a thumb that drags far, so turning around is instant
+        const d = Math.hypot(x - f.bx, y - f.by);
+        if (d > stick.r) { f.bx = x - (x - f.bx) / d * stick.r; f.by = y - (y - f.by) / d * stick.r; }
+      } else if (f.role === "act") { const [n, d] = nearest(x, y); if (n && (d < 1 || !f.on)) f.on = n; }
+    }
+  }
+  // drop any finger the browser forgot to report as lifted
+  for (const id of fingers.keys()) if (![...e.touches].some(t => t.identifier === id)) fingers.delete(id);
+  feel();
+};
+for (const t of ["touchstart", "touchmove", "touchend", "touchcancel"]) addEventListener(t, onTouch, { capture: true, passive: false });
+for (const t of ["gesturestart", "dblclick"]) addEventListener(t, e => e.preventDefault());
+// thumb controls show only while there is something to control
+setInterval(() => {
+  if (!window.ready) return;
+  const h = stat("hearts"); if (h !== 0) begun = true; // it stays 0 while loading
+  const p = begun && h >= 0 && h < 100 && stat("music") < 10;
+  root.classList.toggle("scene", h === 50); // the boss entrance can't be paused
+  if (p !== playing) { playing = p; root.classList.toggle("play", p); }
+}, 50);
+// coming back from another app: the game waits on the pause screen
+let away = false;
+document.addEventListener("visibilitychange", () => {
+  if (document.hidden) { away = thumbs && playing; fingers.clear(); feel(); }
+  else if (away) { away = false; set("pause", true); setTimeout(set, 150, "pause", false); }
+});
+// a phone that can't keep up draws a little less detail
+let last = 0, slow = 0, seen = 0;
+const pace = t => {
+  const d = t - last; last = t; frames++;
+  if (thumbs && playing && d < 100) { seen++; if (d > 22) slow++; }
+  if (seen >= 150) { if (slow > 60 && cap > 3) { cap = 3; fit(); } seen = slow = 0; }
+  requestAnimationFrame(pace);
+};
+requestAnimationFrame(pace);
+if (matchMedia("(pointer: coarse)").matches && !matchMedia("(any-pointer: fine)").matches) useTouch(true);
+fit();
 addEventListener("contextmenu", e => e.preventDefault());
 </script></body></html>
