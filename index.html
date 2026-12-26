@@ -340,6 +340,20 @@ let begun = false, playing = false, offered = false;
 const useTouch = on => { if (thumbs === on) return; thumbs = on; cap = on ? 4 : 8; root.classList.toggle("touch", on); put("touch", on); fit(); };
 const spot = t => sideways ? [t.clientY, innerWidth - t.clientX] : [t.clientX, t.clientY];
 const nearest = (x, y) => { let best, bd = 1.9; for (const n in ACTS) { const d = Math.hypot(x - ACTS[n].x, y - ACTS[n].y) / ACTS[n].r; if (d < bd) { bd = d; best = n; } } return [best, bd]; };
+// Jumping by thumb. The game cuts a jump short when the button is let go, and thumbs tap where keys get held,
+// so one tap holds the button for a whole jump. The next tap lets go first, just long enough for the game to notice.
+const HOLD = 460, leap = { down: false, waiting: false, sent: false, onAt: 0, onFrame: 0, offAt: -1e4, offFrame: -9, timer: 0 };
+const letGo = () => { if (leap.sent) { leap.sent = false; leap.offAt = performance.now(); leap.offFrame = frames; put("jump", false); } };
+const jumpTick = () => {
+  clearTimeout(leap.timer);
+  const t = performance.now();
+  if (leap.waiting) {
+    letGo();
+    if (frames >= leap.offFrame + 2 && t >= leap.offAt + 17) { leap.waiting = false; leap.sent = true; leap.onAt = t; leap.onFrame = frames; put("jump", true); }
+  } else if (leap.sent && !leap.down && t >= leap.onAt + (playing ? HOLD : 45) && frames >= leap.onFrame + 3) letGo();
+  if (leap.waiting || (leap.sent && !leap.down)) leap.timer = setTimeout(jumpTick, 4);
+};
+const jump = on => { leap.down = on; if (on) leap.waiting = true; jumpTick(); };
 // works out what every finger is asking for, then tells the game only what changed
 function feel() {
   const want = {}; let s;
@@ -355,7 +369,7 @@ function feel() {
     }
   }
   for (const n of ["left", "right", "up", "down", "jump", "attack", "slide"]) if (!!want[n] !== !!now[n]) {
-    now[n] = !!want[n]; set(n, now[n]);
+    now[n] = !!want[n]; if (n === "jump") jump(now[n]); else set(n, now[n]);
     if (now[n] && ACTS[n]) navigator.userActivation?.hasBeenActive && navigator.vibrate?.(8);
   }
   for (const n in ACTS) { el(n).style.backgroundImage = now[n] ? ACTS[n].lit : ACTS[n].off; el(n).classList.toggle("on", !!now[n]); }
